@@ -1,6 +1,6 @@
 "use client";
 
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { MUSCLE_TARGETS, type BlockAnalysis, type ExerciseStats, type MuscleStats } from "@/lib/analysis";
 import { formatDate, formatKg } from "@/lib/format";
 
@@ -36,6 +36,7 @@ export function AnalysisView({ blocks }: { blocks: BlockAnalysis[] }) {
 
       <MuscleSection block={block} />
       <ExerciseSection exercises={block.exercises} />
+      <VolumeSection blocks={blocks} current={block.block} onSelect={setSelected} />
       {blocks.length > 1 && <HistorySection blocks={blocks} current={block.block} />}
     </div>
   );
@@ -170,6 +171,114 @@ function HistorySection({ blocks, current }: { blocks: BlockAnalysis[]; current:
             ))}
           </tbody>
         </table>
+      </div>
+    </section>
+  );
+}
+
+const volumeFormat = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
+const percentFormat = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0, signDisplay: "exceptZero" });
+
+/** Gesamtvolumen (Gewicht × Wdh. aller Sätze) einer Übung je Block als Säulen */
+function VolumeSection({
+  blocks,
+  current,
+  onSelect,
+}: {
+  blocks: BlockAnalysis[];
+  current: number;
+  onSelect: (block: number) => void;
+}) {
+  // Alle Übungen, die in irgendeinem Block Volumen haben
+  const options = useMemo(() => {
+    const byId = new Map<number, ExerciseStats>();
+    for (const b of blocks) for (const e of b.exercises) if (e.volume !== null && !byId.has(e.exerciseId)) byId.set(e.exerciseId, e);
+    return [...byId.values()].sort(
+      (a, b) =>
+        (muscleOrder.get(a.primaryMuscle) ?? 99) - (muscleOrder.get(b.primaryMuscle) ?? 99) ||
+        a.name.localeCompare(b.name, "de"),
+    );
+  }, [blocks]);
+
+  // Voreinstellung: Übung mit dem meisten Volumen im neuesten Block
+  const [exerciseId, setExerciseId] = useState<number | null>(() => {
+    for (const b of [...blocks].reverse()) {
+      const top = b.exercises.filter((e) => e.volume !== null).sort((x, y) => y.volume! - x.volume!)[0];
+      if (top) return top.exerciseId;
+    }
+    return null;
+  });
+
+  if (options.length === 0 || exerciseId === null) return null;
+
+  const points = blocks.map((b) => ({
+    block: b.block,
+    volume: b.exercises.find((e) => e.exerciseId === exerciseId)?.volume ?? null,
+  }));
+  const max = Math.max(...points.map((p) => p.volume ?? 0));
+  const currentIndex = points.findIndex((p) => p.block === current);
+  const cur = points[currentIndex];
+  const prev = points.slice(0, currentIndex).reverse().find((p) => p.volume !== null);
+  const change = cur?.volume != null && prev?.volume ? (cur.volume / prev.volume - 1) * 100 : null;
+
+  return (
+    <section className="rounded-2xl border border-border bg-surface p-4">
+      <h2 className="font-semibold">Volumen pro Block</h2>
+      <p className="mb-3 text-sm text-muted">Gewicht × Wiederholungen aller Sätze einer Übung im Block.</p>
+      <select
+        value={exerciseId}
+        onChange={(e) => setExerciseId(Number(e.target.value))}
+        aria-label="Übung"
+        className="mb-3 h-10 w-full rounded-lg border border-border bg-background px-3"
+      >
+        {options.map((o) => (
+          <option key={o.exerciseId} value={o.exerciseId}>
+            {o.name}
+          </option>
+        ))}
+      </select>
+
+      <p className="mb-2 text-sm tabular-nums">
+        <span className="text-muted">Block {current}: </span>
+        {cur?.volume != null ? <span className="font-semibold">{volumeFormat.format(cur.volume)} kg</span> : <span className="text-muted">kein Volumen</span>}
+        {change !== null && (
+          <span className={`ml-1.5 ${change >= 0 ? "text-accent" : "text-warning"}`}>
+            {change >= 0 ? "↑" : "↓"} {percentFormat.format(change)} % zu Block {prev!.block}
+          </span>
+        )}
+      </p>
+
+      <div className="-mx-4 overflow-x-auto px-4">
+        <div className="flex min-w-full items-end gap-1" role="list" aria-label="Volumen je Block">
+          {points.map((p) => {
+            const isCurrent = p.block === current;
+            return (
+              <button
+                key={p.block}
+                type="button"
+                role="listitem"
+                onClick={() => onSelect(p.block)}
+                title={p.volume !== null ? `Block ${p.block}: ${volumeFormat.format(p.volume)} kg` : `Block ${p.block}: kein Volumen`}
+                className="flex min-w-11 flex-1 flex-col items-center"
+              >
+                <span className={`mb-1 text-xs tabular-nums ${isCurrent ? "font-semibold" : "text-muted"}`}>
+                  {p.volume !== null ? volumeFormat.format(p.volume) : "–"}
+                </span>
+                <span className="flex h-36 w-full items-end justify-center">
+                  {p.volume !== null && max > 0 && (
+                    <span
+                      className={`w-full max-w-10 rounded-t ${isCurrent ? "bg-accent" : "bg-accent/45"}`}
+                      style={{ height: `${Math.max(2, (p.volume / max) * 100)}%` }}
+                    />
+                  )}
+                </span>
+                <span className="mt-1 w-full border-t border-border pt-1 text-xs text-muted">
+                  <span className={isCurrent ? "font-semibold text-foreground" : ""}>B{p.block}</span>
+                </span>
+              </button>
+            );
+          })}
+        </div>
       </div>
     </section>
   );
