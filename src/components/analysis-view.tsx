@@ -1,6 +1,6 @@
 "use client";
 
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { MUSCLE_TARGETS, type BlockAnalysis, type ExerciseStats, type MuscleStats } from "@/lib/analysis";
 import { formatDate, formatKg } from "@/lib/format";
 
@@ -177,7 +177,7 @@ function HistorySection({ blocks, current }: { blocks: BlockAnalysis[]; current:
 }
 
 const volumeFormat = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
-const percentFormat = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0, signDisplay: "exceptZero" });
+const percentFormat = new Intl.NumberFormat("de-DE", { maximumFractionDigits: 0 });
 
 /** Gesamtvolumen (Gewicht × Wdh. aller Sätze) einer Übung je Block als Säulen */
 function VolumeSection({
@@ -215,7 +215,6 @@ function VolumeSection({
     block: b.block,
     volume: b.exercises.find((e) => e.exerciseId === exerciseId)?.volume ?? null,
   }));
-  const max = Math.max(...points.map((p) => p.volume ?? 0));
   const currentIndex = points.findIndex((p) => p.block === current);
   const cur = points[currentIndex];
   const prev = points.slice(0, currentIndex).reverse().find((p) => p.volume !== null);
@@ -243,43 +242,158 @@ function VolumeSection({
         {cur?.volume != null ? <span className="font-semibold">{volumeFormat.format(cur.volume)} kg</span> : <span className="text-muted">kein Volumen</span>}
         {change !== null && (
           <span className={`ml-1.5 ${change >= 0 ? "text-accent" : "text-warning"}`}>
-            {change >= 0 ? "↑" : "↓"} {percentFormat.format(change)} % zu Block {prev!.block}
+            {change >= 0 ? "↑" : "↓"} {percentFormat.format(Math.abs(change))} % zu Block {prev!.block}
           </span>
         )}
       </p>
 
-      <div className="-mx-4 overflow-x-auto px-4">
-        <div className="flex min-w-full items-end gap-1" role="list" aria-label="Volumen je Block">
-          {points.map((p) => {
-            const isCurrent = p.block === current;
-            return (
-              <button
-                key={p.block}
-                type="button"
-                role="listitem"
-                onClick={() => onSelect(p.block)}
-                title={p.volume !== null ? `Block ${p.block}: ${volumeFormat.format(p.volume)} kg` : `Block ${p.block}: kein Volumen`}
-                className="flex min-w-11 flex-1 flex-col items-center"
-              >
-                <span className={`mb-1 text-xs tabular-nums ${isCurrent ? "font-semibold" : "text-muted"}`}>
-                  {p.volume !== null ? volumeFormat.format(p.volume) : "–"}
-                </span>
-                <span className="flex h-36 w-full items-end justify-center">
-                  {p.volume !== null && max > 0 && (
-                    <span
-                      className={`w-full max-w-10 rounded-t ${isCurrent ? "bg-accent" : "bg-accent/45"}`}
-                      style={{ height: `${Math.max(2, (p.volume / max) * 100)}%` }}
-                    />
-                  )}
-                </span>
-                <span className="mt-1 w-full border-t border-border pt-1 text-xs text-muted">
-                  <span className={isCurrent ? "font-semibold text-foreground" : ""}>B{p.block}</span>
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      </div>
+      <VolumeLine points={points} current={current} onSelect={onSelect} />
     </section>
+  );
+}
+
+/** Runde Schrittweite für die y-Achse (1, 2, 2,5 oder 5 × 10^n) */
+function niceStep(range: number, ticks: number) {
+  const raw = range / Math.max(1, ticks);
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const f = raw / pow;
+  return (f <= 1 ? 1 : f <= 2 ? 2 : f <= 2.5 ? 2.5 : f <= 5 ? 5 : 10) * pow;
+}
+
+const CHART_HEIGHT = 200;
+const MIN_COLUMN = 48;
+
+/** Linie über die Blöcke; Lücken, wo ein Block kein Volumen hat. Tippen auf einen Block wählt ihn. */
+function VolumeLine({
+  points,
+  current,
+  onSelect,
+}: {
+  points: { block: number; volume: number | null }[];
+  current: number;
+  onSelect: (block: number) => void;
+}) {
+  const ref = useRef<HTMLDivElement>(null);
+  const [width, setWidth] = useState(320);
+  useEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    const ro = new ResizeObserver(([e]) => setWidth(e.contentRect.width));
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const values = points.flatMap((p) => (p.volume !== null ? [p.volume] : []));
+  if (values.length === 0) return null;
+  const min = Math.min(...values);
+  const max = Math.max(...values);
+  // Achse nicht ab 0, damit Veränderungen zwischen den Blöcken sichtbar sind
+  const pad = max > min ? (max - min) * 0.2 : max * 0.1 || 1;
+  const step = niceStep(max - min + 2 * pad, 4);
+  const lo = Math.max(0, Math.floor((min - pad) / step) * step);
+  const hi = Math.ceil((max + pad) / step) * step;
+  const ticks: number[] = [];
+  for (let t = lo; t <= hi + step / 2; t += step) ticks.push(t);
+
+  const left = 8 + 7 * Math.max(...ticks.map((t) => volumeFormat.format(t).length));
+  const right = 8;
+  const top = 28;
+  const bottom = 28;
+  const w = Math.max(width, left + right + points.length * MIN_COLUMN);
+  const col = (w - left - right) / points.length;
+  const plotH = CHART_HEIGHT - top - bottom;
+  const x = (i: number) => left + (i + 0.5) * col;
+  const y = (v: number) => top + (1 - (v - lo) / (hi - lo)) * plotH;
+
+  // Pfad mit Lücken bei Blöcken ohne Volumen
+  let d = "";
+  let open = false;
+  points.forEach((p, i) => {
+    if (p.volume === null) {
+      open = false;
+      return;
+    }
+    d += `${open ? "L" : "M"}${x(i).toFixed(1)},${y(p.volume).toFixed(1)}`;
+    open = true;
+  });
+
+  // Wert unter den Punkt, wenn er tiefer liegt als seine Nachbarn, damit die Linie ihn nicht kreuzt
+  const labelBelow = (i: number) => {
+    const v = points[i].volume!;
+    const around = [points[i - 1]?.volume, points[i + 1]?.volume].filter((n): n is number => n != null);
+    return around.length > 0 && around.every((n) => n > v) && y(v) + 24 < top + plotH;
+  };
+
+  const label = points
+    .map((p) => `Block ${p.block}: ${p.volume !== null ? `${volumeFormat.format(p.volume)} kg` : "kein Volumen"}`)
+    .join(", ");
+
+  return (
+    <div ref={ref} className="-mx-4 overflow-x-auto px-4">
+      <svg width={w} height={CHART_HEIGHT} role="img" aria-label={`Volumen je Block. ${label}`} className="block select-none">
+        {ticks.map((t) => (
+          <g key={t}>
+            <line x1={left} x2={w - right} y1={y(t)} y2={y(t)} className="stroke-border" strokeWidth={1} />
+            <text x={left - 6} y={y(t)} dy="0.32em" textAnchor="end" className="fill-muted text-[11px] tabular-nums">
+              {volumeFormat.format(t)}
+            </text>
+          </g>
+        ))}
+
+        <path d={d} fill="none" className="stroke-accent" strokeWidth={2} strokeLinejoin="round" strokeLinecap="round" />
+
+        {points.map((p, i) => {
+          const isCurrent = p.block === current;
+          return (
+            <g key={p.block}>
+              {p.volume !== null && (
+                <>
+                  <circle
+                    cx={x(i)}
+                    cy={y(p.volume)}
+                    r={isCurrent ? 6 : 4}
+                    className={isCurrent ? "fill-accent stroke-surface" : "fill-surface stroke-accent"}
+                    strokeWidth={2}
+                  />
+                  {isCurrent && (
+                    <text
+                      x={x(i)}
+                      y={labelBelow(i) ? y(p.volume) + 20 : y(p.volume) - 12}
+                      textAnchor="middle"
+                      paintOrder="stroke"
+                      strokeWidth={4}
+                      strokeLinejoin="round"
+                      className="fill-foreground stroke-surface text-xs font-semibold tabular-nums"
+                    >
+                      {volumeFormat.format(p.volume)}
+                    </text>
+                  )}
+                </>
+              )}
+              <text
+                x={x(i)}
+                y={CHART_HEIGHT - 8}
+                textAnchor="middle"
+                className={`text-xs ${isCurrent ? "fill-foreground font-semibold" : "fill-muted"}`}
+              >
+                B{p.block}
+              </text>
+              {/* Große Trefferfläche je Block */}
+              <rect
+                x={left + i * col}
+                y={0}
+                width={col}
+                height={CHART_HEIGHT}
+                fill="transparent"
+                className="cursor-pointer"
+                onClick={() => onSelect(p.block)}
+              >
+                <title>{p.volume !== null ? `Block ${p.block}: ${volumeFormat.format(p.volume)} kg` : `Block ${p.block}: kein Volumen`}</title>
+              </rect>
+            </g>
+          );
+        })}
+      </svg>
+    </div>
   );
 }
